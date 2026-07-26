@@ -1,8 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Copy, ExternalLink, EyeOff, FolderOpen, Square, X } from 'lucide-react'
+import { Copy, ExternalLink, EyeOff, FolderOpen, RotateCw, Square, X } from 'lucide-react'
 import type { DevSnapshot, DockerHint, ProjectGroup, Service } from '../lib/types'
 import type { InspectTarget } from '../lib/inspect'
-import { canStop, conflictedIds, displayName, stopBlockedReason, wellKnownHint } from '../lib/derive'
+import {
+  canStop,
+  conflictedIds,
+  displayName,
+  restartBlockedReason,
+  stopBlockedReason,
+  wellKnownHint,
+} from '../lib/derive'
+import { useRequestRestart } from '../lib/restart'
 import { useRequestStop } from '../lib/stop'
 import { useConfig } from '../lib/config'
 import { Badge } from './ui/badge'
@@ -93,6 +101,7 @@ function ServiceDetail({
   conflicted: boolean
   dockerHint?: DockerHint
 }) {
+  const requestRestart = useRequestRestart()
   const requestStop = useRequestStop()
   const stoppable = canStop(service)
   const { ignored, setIgnored } = useConfig()
@@ -166,11 +175,11 @@ function ServiceDetail({
           copyText={service.url}
         />
         <CopyButton
-          label="Copy kill cmd"
+          label="Copy PID"
           icon={<Copy className="size-3" />}
           disabled={service.pid === undefined}
           disabledReason="No owner pid"
-          copyText={service.pid !== undefined ? `kill ${service.pid}` : undefined}
+          copyText={service.pid !== undefined ? String(service.pid) : undefined}
         />
         <RevealButton path={project?.root ?? service.cwd} />
         <Button
@@ -181,6 +190,16 @@ function ServiceDetail({
         >
           <EyeOff className="size-3" />
           {ignoreError ? 'Failed' : isIgnored ? 'Unignore' : 'Ignore'}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!service.restartable}
+          title={service.restartable ? undefined : restartBlockedReason(service)}
+          onClick={() => requestRestart(service)}
+        >
+          <RotateCw className="size-3" />
+          Restart
         </Button>
         <Button
           size="sm"

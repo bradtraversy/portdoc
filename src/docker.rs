@@ -148,6 +148,9 @@ mod tests {
             url: None,
             started_age: None,
             stale: None,
+            restartable: false,
+            restart_blocked_reason: Some("test fixture".into()),
+            launch: None,
         }
     }
 

@@ -5,7 +5,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { EllipsisVertical, ExternalLink, Square } from 'lucide-react'
+import { EllipsisVertical, ExternalLink, RotateCw, Square } from 'lucide-react'
 import type { BadgeVariant } from './ui/badge'
 import type { DevSnapshot, DockerHint, Exposure, ProjectGroup, Service } from '../lib/types'
 import {
@@ -13,10 +13,12 @@ import {
   conflictedIds,
   displayName,
   isSelf,
+  restartBlockedReason,
   stopBlockedReason,
   wellKnownHint,
 } from '../lib/derive'
 import { useRequestStop } from '../lib/stop'
+import { useRequestRestart } from '../lib/restart'
 import { useInspect } from '../lib/inspect'
 import { useConfig } from '../lib/config'
 import { CHIPS, type FilterChip, matchesChip, matchesQuery } from '../lib/filter'
@@ -30,6 +32,7 @@ interface Row {
   dockerHint?: DockerHint
   conflicted: boolean
   ignored: boolean
+  onRestart: (service: Service) => void
   onStop: (service: Service) => void
 }
 
@@ -178,6 +181,16 @@ const columns = [
             <Button
               size="sm"
               variant="ghost"
+              disabled={!service.restartable}
+              title={service.restartable ? undefined : restartBlockedReason(service)}
+              onClick={() => row.original.onRestart(service)}
+            >
+              <RotateCw className="size-3" />
+              Restart
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
               disabled={!stoppable}
               title={stoppable ? undefined : stopBlockedReason(service)}
               onClick={() => row.original.onStop(service)}
@@ -204,6 +217,7 @@ interface ServicesTableProps {
 export function ServicesTable({ snapshot, query, onQueryChange }: ServicesTableProps) {
   const [chips, setChips] = useState<ReadonlySet<FilterChip>>(new Set())
   const [showIgnored, setShowIgnored] = useState(false)
+  const requestRestart = useRequestRestart()
   const requestStop = useRequestStop()
   const inspect = useInspect()
   const { ignored } = useConfig()
@@ -222,9 +236,10 @@ export function ServicesTable({ snapshot, query, onQueryChange }: ServicesTableP
       dockerHint: hintFor.get(service.id),
       conflicted: conflicted.has(service.id),
       ignored: ignored.has(service.id),
+      onRestart: requestRestart,
       onStop: requestStop,
     }))
-  }, [snapshot, requestStop, ignored])
+  }, [snapshot, requestRestart, requestStop, ignored])
 
   const ignoredCount = useMemo(() => rows.filter((r) => r.ignored).length, [rows])
   const visibleRows = useMemo(

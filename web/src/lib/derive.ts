@@ -28,6 +28,10 @@ export function stopBlockedReason(service: Service): string {
   return 'No owner process to stop'
 }
 
+export function restartBlockedReason(service: Service): string {
+  return service.restart_blocked_reason ?? 'Service cannot be restarted safely'
+}
+
 export function lanServices(snapshot: DevSnapshot): Service[] {
   return snapshot.services.filter((s) => s.exposure === 'lan')
 }
