@@ -58,7 +58,7 @@ export function StopDialog({ service, onClose, onStopped }: StopDialogProps) {
       >
         <div className="flex items-center gap-2 border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold">
-            {phase === 'escalate' ? 'Force kill?' : `Stop ${service.process_name ?? 'service'}?`}
+            {phase === 'escalate' ? 'Force stop?' : `Stop ${service.process_name ?? 'service'}?`}
           </h2>
           {phase !== 'working' && (
             <button className="ml-auto text-faint hover:text-text" onClick={onClose} title="Cancel">
@@ -77,15 +77,15 @@ export function StopDialog({ service, onClose, onStopped }: StopDialogProps) {
 
           {phase === 'confirm' && (
             <p className="text-muted">
-              Sends a graceful stop (SIGTERM), then verifies the port releases.
+              Requests a normal stop, then verifies the port releases.
             </p>
           )}
           {phase === 'working' && <p className="text-muted">Stopping and verifying the port…</p>}
           {phase === 'escalate' && (
             <p className="flex items-start gap-2 text-warn">
               <TriangleAlert className="mt-0.5 size-4 flex-none" />
-              The process ignored the graceful stop and is still listening. Force kill (SIGKILL)
-              ends it immediately without cleanup.
+              The process ignored the normal stop and is still listening. Force stop ends it
+              immediately without cleanup.
             </p>
           )}
           {phase === 'error' && (
@@ -118,7 +118,7 @@ export function StopDialog({ service, onClose, onStopped }: StopDialogProps) {
                 Leave it running
               </Button>
               <Button variant="danger" onClick={() => void stop(true)}>
-                Force kill
+                Force stop
               </Button>
             </>
           )}

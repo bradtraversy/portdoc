@@ -9,6 +9,7 @@ mod hint;
 mod label;
 mod probe;
 mod project;
+mod restart;
 mod snapshot;
 
 use std::net::SocketAddr;
@@ -78,6 +79,7 @@ async fn main() {
         .route("/api/config", get(api_config))
         .route("/api/ignore", post(api_ignore))
         .route("/api/stop", post(api_stop))
+        .route("/api/restart", post(api_restart))
         .route("/api/reveal", post(api_reveal))
         .route("/api/open", post(api_open))
         .fallback(static_handler);
@@ -246,6 +248,17 @@ async fn api_stop(Json(request): Json<StopRequest>) -> Response {
     }
 }
 
+async fn api_restart(Json(request): Json<restart::RestartRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || restart::execute(request)).await {
+        Ok(Ok(result)) => Json(result).into_response(),
+        Ok(Err(failure)) => api_error(failure.status, failure.message),
+        Err(error) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("restart task failed: {error}"),
+        ),
+    }
+}
+
 /// The safety contract: no signal is ever sent to a pid that does not,
 /// right now, own the claimed service.
 fn stop_service(request: StopRequest) -> Response {
@@ -262,31 +275,10 @@ fn stop_service(request: StopRequest) -> Response {
             );
         }
     };
-    let Some(service) = snapshot
-        .services
-        .iter()
-        .find(|s| s.id == request.service_id)
-    else {
-        return api_error(
-            StatusCode::CONFLICT,
-            "service not found - refresh and retry".into(),
-        );
+    let service = match restart::verify_target(&snapshot, &request.service_id, request.pid) {
+        Ok(service) => service,
+        Err(failure) => return api_error(failure.status, failure.message),
     };
-    match service.pid {
-        None => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "service has no known owner pid".into(),
-            );
-        }
-        Some(pid) if pid != request.pid => {
-            return api_error(
-                StatusCode::CONFLICT,
-                "service changed - refresh and retry".into(),
-            );
-        }
-        Some(_) => {}
-    }
 
     let port = service.port;
     match action::terminate(request.pid, request.force) {

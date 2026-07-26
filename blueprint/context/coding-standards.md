@@ -134,6 +134,15 @@ code and assuming it works.
   navigate, download files, render complex layouts, or depend on client-side
   state.
 
+## Platform Support
+
+- Every user-facing feature supports Linux, macOS, and Windows in the same
+  feature unless Brad explicitly approves an exception.
+- Platform-specific implementation stays behind the existing probe or action
+  boundaries instead of leaking operating-system branches through the app.
+- Logic that differs by platform must compile and run its relevant tests in the
+  Ubuntu, macOS, and Windows CI matrix before the feature is complete.
+
 ## Code Quality
 
 - No commented-out code unless specified

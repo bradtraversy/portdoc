@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 
 use procfs::Current;
 use procfs::net::TcpState;
 use procfs::process::FDTarget;
 
-use super::{ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
+use super::{LaunchInfo, ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
 
 /// Linux probe backed by /proc: listening TCP sockets from /proc/net/tcp{,6}.
 pub struct LinuxProbe;
@@ -75,6 +77,12 @@ fn process_info(pid: u32, host: &HostContext) -> Option<ProcessInfo> {
     let process = procfs::process::Process::new(pid as i32).ok()?;
     let stat = process.stat().ok();
     let cmdline = process.cmdline().ok().filter(|c| !c.is_empty());
+    let cwd = process.cwd().ok();
+    let launch = LaunchInfo::from_parts(
+        process.exe().ok(),
+        launch_argv(pid).unwrap_or_default(),
+        cwd.clone(),
+    );
 
     Some(ProcessInfo {
         pid,
@@ -83,7 +91,7 @@ fn process_info(pid: u32, host: &HostContext) -> Option<ProcessInfo> {
             cmdline.as_ref().and_then(|c| c.first()).map(String::as_str),
         ),
         command: cmdline.as_ref().map(|c| c.join(" ")),
-        cwd: process.cwd().ok(),
+        cwd,
         user: process
             .uid()
             .ok()
@@ -92,7 +100,24 @@ fn process_info(pid: u32, host: &HostContext) -> Option<ProcessInfo> {
             (Some(s), Some(uptime)) => Some(secs_ago(uptime, s.starttime, host.ticks_per_second)),
             _ => None,
         },
+        launch,
     })
+}
+
+fn launch_argv(pid: u32) -> Option<Vec<OsString>> {
+    let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    Some(parse_launch_argv(&bytes))
+}
+
+fn parse_launch_argv(bytes: &[u8]) -> Vec<OsString> {
+    let mut parts: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
+    if parts.last().is_some_and(|part| part.is_empty()) {
+        parts.pop();
+    }
+    parts
+        .into_iter()
+        .map(|part| OsString::from_vec(part.to_vec()))
+        .collect()
 }
 
 /// The kernel caps comm at 15 bytes and threads may rename it (node's
@@ -182,6 +207,7 @@ fn proc_err(path: &str, err: procfs::ProcError) -> ProbeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn probe_sees_own_listener() {
@@ -237,6 +263,15 @@ mod tests {
             "probe found {} listening sockets on this machine",
             output.sockets.len()
         );
+    }
+
+    #[test]
+    fn raw_launch_argv_preserves_empty_and_non_utf8_arguments() {
+        let parsed = parse_launch_argv(b"node\0\0\xff\0");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].as_bytes(), b"node");
+        assert_eq!(parsed[1].as_bytes(), b"");
+        assert_eq!(parsed[2].as_bytes(), b"\xff");
     }
 
     #[test]

@@ -20,7 +20,7 @@ interface Outcome {
 }
 
 /// Batch stop on the feature 12 contract: the full list is visible before
-/// anything is signaled, stops are graceful, and force kill only exists for
+/// anything is signaled, stops are normal, and force stop only exists for
 /// survivors behind a second explicit confirmation.
 export function StopAllDialog({ projectName, services, onClose }: StopAllDialogProps) {
   const stoppable = services.filter((s) => s.pid !== undefined)
@@ -73,7 +73,7 @@ export function StopAllDialog({ projectName, services, onClose }: StopAllDialogP
       >
         <div className="flex items-center gap-2 border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold">
-            {phase === 'escalate' ? 'Force kill survivors?' : `Stop all in ${projectName}?`}
+            {phase === 'escalate' ? 'Force stop survivors?' : `Stop all in ${projectName}?`}
           </h2>
           {phase !== 'working' && (
             <button className="ml-auto text-faint hover:text-text" onClick={onClose} title="Close">
@@ -107,17 +107,16 @@ export function StopAllDialog({ projectName, services, onClose }: StopAllDialogP
 
           {phase === 'confirm' && stoppable.length > 0 && (
             <p className="text-muted">
-              Sends each service a graceful stop (SIGTERM), then verifies its port releases.
+              Requests a normal stop for each service, then verifies its port releases.
             </p>
           )}
           {phase === 'working' && <p className="text-muted">Stopping and verifying ports…</p>}
           {phase === 'escalate' && (
             <p className="flex items-start gap-2 text-warn">
               <TriangleAlert className="mt-0.5 size-4 flex-none" />
-              {survivors.length} service{survivors.length === 1 ? '' : 's'} ignored the graceful
-              stop and {survivors.length === 1 ? 'is' : 'are'} still listening. Force kill
-              (SIGKILL) ends {survivors.length === 1 ? 'it' : 'them'} immediately without
-              cleanup.
+              {survivors.length} service{survivors.length === 1 ? '' : 's'} ignored the normal stop
+              and {survivors.length === 1 ? 'is' : 'are'} still listening. Force stop ends{' '}
+              {survivors.length === 1 ? 'it' : 'them'} immediately without cleanup.
             </p>
           )}
           {phase === 'done' && <Summary outcomes={outcomes} stoppable={stoppable} />}
@@ -150,7 +149,7 @@ export function StopAllDialog({ projectName, services, onClose }: StopAllDialogP
                 Leave them running
               </Button>
               <Button variant="danger" onClick={() => void run(survivors, true)}>
-                Force kill {survivors.length}
+                Force stop {survivors.length}
               </Button>
             </>
           )}

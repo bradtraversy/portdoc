@@ -9,7 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::facts::ProjectFacts;
 use crate::label::{ProjectLabels, detect_framework, http_looking, is_dev_server, project_labels};
-use crate::probe::{ListeningSocket, ProbeError, ProbeOutput, ProcessInfo, platform_probe};
+use crate::probe::{
+    LaunchInfo, ListeningSocket, ProbeError, ProbeOutput, ProcessInfo, platform_probe,
+};
 use crate::project::{Marker, detect_root, fs_marker};
 use crate::snapshot::{DevSnapshot, Exposure, ProjectGroup, Service, StaleHint};
 
@@ -300,6 +302,9 @@ fn service_from(merged: MergedSocket, id: String) -> Service {
     let process = merged.process;
     let name = process.as_ref().and_then(|p| p.name.as_deref());
     let exposure = exposure(&merged.addrs, name);
+    let launch = process.as_ref().and_then(|p| p.launch.clone());
+    let (restartable, restart_blocked_reason) =
+        restart_eligibility(merged.pid, name, &exposure, launch.as_ref());
     let framework = detect_framework(name, process.as_ref().and_then(|p| p.command.as_deref()));
     let url = http_looking(merged.port, name, framework.as_deref())
         .then(|| url(&merged.addrs, merged.port));
@@ -321,7 +326,35 @@ fn service_from(merged: MergedSocket, id: String) -> Service {
         url,
         started_age: started_secs.map(humanize_age),
         stale,
+        restartable,
+        restart_blocked_reason,
+        launch,
     }
+}
+
+fn restart_eligibility(
+    pid: Option<u32>,
+    name: Option<&str>,
+    exposure: &Exposure,
+    launch: Option<&LaunchInfo>,
+) -> (bool, Option<String>) {
+    let is_portdoc = name.is_some_and(|value| {
+        value.eq_ignore_ascii_case("portdoc") || value.eq_ignore_ascii_case("portdoc.exe")
+    });
+    let reason = if pid == Some(std::process::id()) || is_portdoc {
+        Some("PortDoc will not restart itself")
+    } else if matches!(exposure, Exposure::Docker) {
+        Some("Use Docker to restart this service")
+    } else if pid.is_none() {
+        Some("No owner process to restart")
+    } else if launch.is_none() {
+        Some("Executable, arguments, or working directory are unavailable")
+    } else if !cfg!(any(unix, windows)) {
+        Some("Restart is not supported on this platform yet")
+    } else {
+        None
+    };
+    (reason.is_none(), reason.map(str::to_string))
 }
 
 const STALE_AFTER_SECS: u64 = 3 * 24 * 60 * 60;
@@ -339,9 +372,11 @@ fn stale_hint(framework: Option<&str>, started_secs_ago: Option<u64>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::Protocol;
+    use crate::probe::{LaunchInfo, Protocol};
 
     fn proc_info(pid: u32, name: &str) -> ProcessInfo {
+        let executable = std::env::current_exe().expect("current executable");
+        let cwd = std::env::current_dir().expect("current directory");
         ProcessInfo {
             pid,
             name: Some(name.into()),
@@ -349,6 +384,11 @@ mod tests {
             cwd: Some("/home/brad/Code/app".into()),
             user: Some("brad".into()),
             started_secs_ago: Some(240),
+            launch: LaunchInfo::from_parts(
+                Some(executable),
+                [name, "--serve"].map(Into::into).to_vec(),
+                Some(cwd),
+            ),
         }
     }
 
@@ -469,6 +509,63 @@ mod tests {
         assert_eq!(svc.cwd.as_deref(), Some("/home/brad/Code/app"));
         assert_eq!(svc.user.as_deref(), Some("brad"));
         assert_eq!(svc.id, "svc-5432-postgres");
+    }
+
+    #[test]
+    fn restart_eligibility_is_explicit_and_keeps_launch_data_private() {
+        let mut process = proc_info(42, "node");
+        let launch = process.launch.clone();
+        let (restartable, blocked) =
+            restart_eligibility(Some(42), Some("node"), &Exposure::Local, launch.as_ref());
+        assert_eq!(restartable, cfg!(any(unix, windows)));
+        assert_eq!(blocked.is_none(), cfg!(any(unix, windows)));
+
+        process.launch = None;
+        let service = service_from(
+            MergedSocket {
+                port: 3000,
+                pid: Some(42),
+                addrs: vec!["127.0.0.1".parse().expect("test addr")],
+                process: Some(process),
+            },
+            "svc-3000-node".into(),
+        );
+        assert!(!service.restartable);
+        assert_eq!(
+            service.restart_blocked_reason.as_deref(),
+            Some("Executable, arguments, or working directory are unavailable")
+        );
+        let json = serde_json::to_value(&service).expect("service should serialize");
+        assert_eq!(json["restartable"], false);
+        assert!(json.get("restart_blocked_reason").is_some());
+        assert!(json.get("launch").is_none());
+        assert!(json.get("executable").is_none());
+        assert!(json.get("argv").is_none());
+    }
+
+    #[test]
+    fn restart_eligibility_refuses_self_unknown_owners_and_docker() {
+        let launch = proc_info(42, "node").launch;
+        let cases = [
+            (
+                Some(42),
+                Some("portdoc.exe"),
+                Exposure::Local,
+                "PortDoc will not restart itself",
+            ),
+            (None, None, Exposure::Unknown, "No owner process to restart"),
+            (
+                Some(42),
+                Some("docker-proxy"),
+                Exposure::Docker,
+                "Use Docker to restart this service",
+            ),
+        ];
+        for (pid, name, exposure, expected_reason) in cases {
+            let (restartable, reason) = restart_eligibility(pid, name, &exposure, launch.as_ref());
+            assert!(!restartable);
+            assert_eq!(reason.as_deref(), Some(expected_reason));
+        }
     }
 
     fn proc_at(pid: u32, name: &str, cwd: &str) -> ProcessInfo {

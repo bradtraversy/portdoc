@@ -4,6 +4,8 @@
 
 use serde::Serialize;
 
+use crate::probe::LaunchInfo;
+
 #[derive(Serialize)]
 pub struct DevSnapshot {
     /// Unix epoch milliseconds when the snapshot was built.
@@ -39,6 +41,12 @@ pub struct Service {
     pub started_age: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale: Option<StaleHint>,
+    pub restartable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_blocked_reason: Option<String>,
+    /// Exact launch data stays inside the server and never enters snapshot JSON.
+    #[serde(skip)]
+    pub launch: Option<LaunchInfo>,
 }
 
 #[derive(Serialize)]

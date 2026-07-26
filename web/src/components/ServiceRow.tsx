@@ -1,6 +1,14 @@
-import { EllipsisVertical, ExternalLink, Shield, Square } from 'lucide-react'
+import { EllipsisVertical, ExternalLink, RotateCw, Shield, Square } from 'lucide-react'
 import type { DockerHint, Service } from '../lib/types'
-import { canStop, displayName, isSelf, stopBlockedReason, wellKnownHint } from '../lib/derive'
+import {
+  canStop,
+  displayName,
+  isSelf,
+  restartBlockedReason,
+  stopBlockedReason,
+  wellKnownHint,
+} from '../lib/derive'
+import { useRequestRestart } from '../lib/restart'
 import { useRequestStop } from '../lib/stop'
 import { useInspect } from '../lib/inspect'
 import { Badge } from './ui/badge'
@@ -30,6 +38,7 @@ function subLine(service: Service, dockerHint?: DockerHint): string | undefined 
 export function ServiceRow({ service, conflicted, dockerHint }: ServiceRowProps) {
   const self = isSelf(service)
   const sub = subLine(service, dockerHint)
+  const requestRestart = useRequestRestart()
   const requestStop = useRequestStop()
   const inspect = useInspect()
   const stoppable = canStop(service)
@@ -70,6 +79,16 @@ export function ServiceRow({ service, conflicted, dockerHint }: ServiceRowProps)
           >
             <ExternalLink className="size-3" />
             Open
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!service.restartable}
+            title={service.restartable ? undefined : restartBlockedReason(service)}
+            onClick={() => requestRestart(service)}
+          >
+            <RotateCw className="size-3" />
+            Restart
           </Button>
           <Button
             size="sm"

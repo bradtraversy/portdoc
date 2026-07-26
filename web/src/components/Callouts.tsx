@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { Clock } from 'lucide-react'
+import { Clock, RotateCw } from 'lucide-react'
 import type { DevSnapshot } from '../lib/types'
-import { canStop, staleServices, stopBlockedReason } from '../lib/derive'
+import { canStop, restartBlockedReason, staleServices, stopBlockedReason } from '../lib/derive'
+import { useRequestRestart } from '../lib/restart'
 import { useRequestStop } from '../lib/stop'
 import { useConfig } from '../lib/config'
 import { Button } from './ui/button'
 
 export function Callouts({ snapshot }: { snapshot: DevSnapshot }) {
+  const requestRestart = useRequestRestart()
   const requestStop = useRequestStop()
   const { ignored } = useConfig()
   return (
@@ -26,6 +28,15 @@ export function Callouts({ snapshot }: { snapshot: DevSnapshot }) {
           </span>
           <span className="ml-auto flex flex-none gap-2">
             <IgnoreButton serviceId={service.id} />
+            <Button
+              size="sm"
+              disabled={!service.restartable}
+              title={service.restartable ? undefined : restartBlockedReason(service)}
+              onClick={() => requestRestart(service)}
+            >
+              <RotateCw className="size-3" />
+              Restart
+            </Button>
             <Button
               size="sm"
               disabled={!canStop(service)}
