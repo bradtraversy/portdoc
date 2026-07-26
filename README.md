@@ -12,8 +12,8 @@ and what can be stopped safely.
 - **Port lookup** - type a port, see exactly what owns it and act on it
 - **Exposure labels** - know what is local-only, LAN-visible, or Docker-bound
 - **Stale hints** - find the dev server you forgot about last week
-- **Safe stop** - graceful stop with confirmation, force kill only behind a
-  second explicit yes
+- **Safe stop and restart** - graceful stop, verified relaunch, and force only
+  behind a second explicit yes
 - **Docker and Advanced tabs** - container hints, raw sockets, JSON export
 
 Everything runs locally. No accounts, no telemetry.
@@ -55,9 +55,9 @@ The server binds `127.0.0.1` only; nothing is reachable from the network.
 
 ## Known limitations (v0.1)
 
-- **Windows**: the stop action returns "not supported on this platform" -
-  process metadata for services owned by other users degrades gracefully to
-  unknown, same as on Linux and macOS.
+- Restart requires an exact PID, executable, argument vector, and working
+  directory. PortDoc itself, Docker-managed services, and unknown owners cannot
+  be restarted.
 - Windows binaries are Authenticode-signed (as "Brad Traversy") since v0.1.1,
   so Smart App Control and SmartScreen accept them.
 - macOS binaries are unsigned; the installer and Homebrew paths avoid
