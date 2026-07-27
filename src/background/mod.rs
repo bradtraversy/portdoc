@@ -172,6 +172,7 @@ fn definition_text<'a>(value: &'a OsStr, field: &'static str) -> Result<&'a str,
     Ok(value)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn required_path(spec: &BackgroundSpec) -> Result<&str, DefinitionError> {
     let path = spec
         .path_env
