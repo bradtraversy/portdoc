@@ -1,6 +1,8 @@
 mod action;
 mod adapter;
 mod advanced;
+mod atomic_file;
+mod background;
 mod config;
 mod docker;
 mod exec;
@@ -9,9 +11,10 @@ mod hint;
 mod label;
 mod probe;
 mod project;
+mod server;
 mod snapshot;
 
-use std::net::SocketAddr;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::time::Duration;
 
 use axum::http::{StatusCode, Uri, header};
@@ -20,9 +23,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use rust_embed::RustEmbed;
-use serde_json::{Value, json};
+use serde_json::json;
 
-#[derive(Parser)]
+#[derive(Debug, Parser)]
 #[command(name = "portdoc", version, about = "Local dev server control panel")]
 struct Cli {
     #[command(subcommand)]
@@ -41,15 +44,130 @@ struct Cli {
     json: bool,
 }
 
-#[derive(clap::Subcommand)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Subcommand)]
 enum Command {
     /// Launch the local dashboard (same as the default command)
     Ui,
+
+    /// Run the dashboard attached to this terminal
+    Foreground,
+
+    /// Manage PortDoc with the current user's operating-system service manager
+    Background {
+        #[command(subcommand)]
+        action: BackgroundCommand,
+    },
+
+    #[command(hide = true)]
+    Serve,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Subcommand)]
+enum BackgroundCommand {
+    /// Install or refresh the service and start it now
+    Start,
+
+    /// Stop the service but keep sign-in startup enabled
+    Stop,
+
+    /// Show native-manager and health status
+    Status,
+
+    /// Stop the service and remove sign-in startup
+    Disable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LaunchPlan {
+    run_mode: server::RunMode,
+    open_browser: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchChoice {
+    Foreground,
+    Background,
+}
+
+fn should_prompt(cli: &Cli, stdin_terminal: bool, stdout_terminal: bool) -> bool {
+    cli.command.is_none() && !cli.json && stdin_terminal && stdout_terminal
+}
+
+fn prompt_launch_choice(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<LaunchChoice>> {
+    loop {
+        writeln!(output, "How should PortDoc run?")?;
+        writeln!(output, "  1. Foreground (attached to this terminal)")?;
+        writeln!(
+            output,
+            "  2. Background (managed for your user account and started at sign-in)"
+        )?;
+        write!(output, "Choose 1 or 2 (Enter to cancel): ")?;
+        output.flush()?;
+
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 || answer.trim().is_empty() {
+            return Ok(None);
+        }
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "1" | "f" | "foreground" => return Ok(Some(LaunchChoice::Foreground)),
+            "2" | "b" | "background" => return Ok(Some(LaunchChoice::Background)),
+            _ => writeln!(output, "Please choose 1 or 2.")?,
+        }
+    }
+}
+
+fn apply_launch_choice(cli: &mut Cli, choice: LaunchChoice) {
+    cli.command = Some(match choice {
+        LaunchChoice::Foreground => Command::Foreground,
+        LaunchChoice::Background => Command::Background {
+            action: BackgroundCommand::Start,
+        },
+    });
+}
+
+fn launch_plan(cli: &Cli) -> Option<LaunchPlan> {
+    if cli.json {
+        return None;
+    }
+
+    let run_mode = match cli.command {
+        Some(Command::Serve) => server::RunMode::Background,
+        Some(Command::Ui | Command::Foreground) | None => server::RunMode::Foreground,
+        Some(Command::Background { .. }) => return None,
+    };
+    Some(LaunchPlan {
+        run_mode,
+        open_browser: run_mode == server::RunMode::Foreground && !cli.no_open,
+    })
 }
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+
+    if should_prompt(&cli, io::stdin().is_terminal(), io::stdout().is_terminal()) {
+        let choice = {
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            let mut input = stdin.lock();
+            let mut output = stdout.lock();
+            prompt_launch_choice(&mut input, &mut output)
+        };
+        match choice {
+            Ok(Some(choice)) => apply_launch_choice(&mut cli, choice),
+            Ok(None) => {
+                println!("PortDoc launch cancelled.");
+                return;
+            }
+            Err(err) => {
+                eprintln!("could not read launch choice: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     if cli.json {
         let snapshot = adapter::live_snapshot().unwrap_or_else(|err| {
@@ -66,13 +184,15 @@ async fn main() {
         return;
     }
 
-    // `portdoc ui` is an explicit alias of the default launch behavior
-    match cli.command {
-        Some(Command::Ui) | None => {}
+    if let Some(Command::Background { action }) = cli.command {
+        run_background(action, cli.port, cli.no_open);
+        return;
     }
 
+    let plan = launch_plan(&cli).expect("server commands always have a launch plan");
+
     let app = Router::new()
-        .route("/api/health", get(health))
+        .route("/api/health", get(move || server::health(plan.run_mode)))
         .route("/api/snapshot", get(api_snapshot))
         .route("/api/sockets", get(api_sockets))
         .route("/api/config", get(api_config))
@@ -82,26 +202,40 @@ async fn main() {
         .route("/api/open", post(api_open))
         .fallback(static_handler);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .unwrap_or_else(|err| panic!("failed to bind {addr}: {err}"));
-
-    let url = format!("http://{addr}");
-    println!("PortDoc listening on {url}");
-
-    if !cli.no_open
-        && let Err(err) = open::that_detached(&url)
-    {
-        eprintln!("warning: could not open browser: {err}");
-    }
-
-    if let Err(err) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-    {
-        eprintln!("server error: {err}");
+    let options = server::Options {
+        port: cli.port,
+        open_browser: plan.open_browser,
+    };
+    if let Err(err) = server::run(app, options).await {
+        eprintln!("{err}");
         std::process::exit(1);
+    }
+}
+
+fn run_background(action: BackgroundCommand, port: u16, no_open: bool) {
+    let action = match action {
+        BackgroundCommand::Start => background::Action::Start,
+        BackgroundCommand::Stop => background::Action::Stop,
+        BackgroundCommand::Status => background::Action::Status,
+        BackgroundCommand::Disable => background::Action::Disable,
+    };
+    match background::run(action, port) {
+        Ok(status) => {
+            println!("{status}");
+            if action == background::Action::Start && !no_open {
+                let url = format!("http://127.0.0.1:{port}");
+                if let Err(err) = open::that_detached(&url) {
+                    eprintln!("warning: could not open browser: {err}");
+                }
+            }
+            if action == background::Action::Status && !status.is_running() {
+                std::process::exit(1);
+            }
+        }
+        Err(err) => {
+            eprintln!("background command failed: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -151,10 +285,6 @@ fn content_type(path: &str) -> &'static str {
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }
-}
-
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
 }
 
 /// Every request re-probes; the blocking /proc walk stays off the async
@@ -405,10 +535,160 @@ fn validate_reveal_path(path: &std::path::Path, is_dir: Option<bool>) -> Result<
     }
 }
 
+fn still_listening(port: u16, pid: u32) -> bool {
+    probe::platform_probe()
+        .and_then(|probe| probe.probe().ok())
+        .is_some_and(|output| {
+            output
+                .sockets
+                .iter()
+                .any(|s| s.port == port && s.pid == Some(pid))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_reveal_path;
+    use super::{
+        BackgroundCommand, Cli, Command, LaunchChoice, apply_launch_choice, launch_plan,
+        prompt_launch_choice, should_prompt, validate_reveal_path,
+    };
+    use clap::{CommandFactory, Parser};
     use std::path::Path;
+
+    #[test]
+    fn default_ui_and_foreground_share_the_interactive_plan() {
+        for cli in [
+            Cli::try_parse_from(["portdoc"]).expect("default command"),
+            Cli::try_parse_from(["portdoc", "ui"]).expect("ui command"),
+            Cli::try_parse_from(["portdoc", "foreground"]).expect("foreground command"),
+        ] {
+            let plan = launch_plan(&cli).expect("server plan");
+            assert_eq!(plan.run_mode, crate::server::RunMode::Foreground);
+            assert!(plan.open_browser);
+        }
+    }
+
+    #[test]
+    fn managed_entrypoint_never_opens_the_browser() {
+        let cli = Cli::try_parse_from(["portdoc", "serve"]).expect("managed command");
+        assert_eq!(cli.command, Some(Command::Serve));
+
+        let plan = launch_plan(&cli).expect("server plan");
+        assert_eq!(plan.run_mode, crate::server::RunMode::Background);
+        assert!(!plan.open_browser);
+    }
+
+    #[test]
+    fn global_server_flags_keep_their_behavior() {
+        let cli = Cli::try_parse_from(["portdoc", "foreground", "--port", "7799", "--no-open"])
+            .expect("foreground flags");
+
+        assert_eq!(cli.port, 7799);
+        assert!(!launch_plan(&cli).expect("server plan").open_browser);
+    }
+
+    #[test]
+    fn public_background_commands_accept_global_flags() {
+        let cases = [
+            ("start", BackgroundCommand::Start),
+            ("stop", BackgroundCommand::Stop),
+            ("status", BackgroundCommand::Status),
+            ("disable", BackgroundCommand::Disable),
+        ];
+        for (name, expected) in cases {
+            let cli =
+                Cli::try_parse_from(["portdoc", "background", name, "--port", "7799", "--no-open"])
+                    .expect("background command");
+            assert_eq!(cli.command, Some(Command::Background { action: expected }));
+            assert_eq!(cli.port, 7799);
+            assert!(cli.no_open);
+            assert!(launch_plan(&cli).is_none());
+        }
+    }
+
+    #[test]
+    fn plain_interactive_launch_prompts_and_explicit_commands_do_not() {
+        let plain = Cli::try_parse_from(["portdoc"]).expect("plain command");
+        assert!(should_prompt(&plain, true, true));
+        assert!(!should_prompt(&plain, false, true));
+        assert!(!should_prompt(&plain, true, false));
+
+        for args in [
+            vec!["portdoc", "ui"],
+            vec!["portdoc", "foreground"],
+            vec!["portdoc", "background", "status"],
+            vec!["portdoc", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("explicit command");
+            assert!(!should_prompt(&cli, true, true));
+        }
+    }
+
+    #[test]
+    fn launch_prompt_routes_both_choices_through_explicit_commands() {
+        let cases = [
+            (
+                b"1\n".as_slice(),
+                LaunchChoice::Foreground,
+                Command::Foreground,
+            ),
+            (
+                b"background\n".as_slice(),
+                LaunchChoice::Background,
+                Command::Background {
+                    action: BackgroundCommand::Start,
+                },
+            ),
+        ];
+
+        for (mut input, expected_choice, expected_command) in cases {
+            let mut output = Vec::new();
+            let choice = prompt_launch_choice(&mut input, &mut output)
+                .expect("prompt")
+                .expect("choice");
+            assert_eq!(choice, expected_choice);
+            let mut cli = Cli::try_parse_from(["portdoc"]).expect("plain command");
+            apply_launch_choice(&mut cli, choice);
+            assert_eq!(cli.command, Some(expected_command));
+        }
+    }
+
+    #[test]
+    fn launch_prompt_handles_invalid_cancelled_and_eof_input() {
+        let mut corrected = b"later\n2\n".as_slice();
+        let mut output = Vec::new();
+        assert_eq!(
+            prompt_launch_choice(&mut corrected, &mut output).expect("prompt"),
+            Some(LaunchChoice::Background)
+        );
+        assert!(
+            String::from_utf8(output)
+                .expect("prompt output")
+                .contains("Please choose 1 or 2.")
+        );
+
+        for mut input in [b"\n".as_slice(), b"".as_slice()] {
+            assert_eq!(
+                prompt_launch_choice(&mut input, &mut Vec::new()).expect("cancel"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn json_bypasses_server_launch_and_managed_command_stays_hidden() {
+        let cli = Cli::try_parse_from(["portdoc", "--json"]).expect("json flag");
+        assert!(launch_plan(&cli).is_none());
+
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("foreground"));
+        assert!(help.contains("background"));
+        assert!(
+            !help
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("serve"))
+        );
+    }
 
     #[test]
     fn reveal_path_accepts_only_existing_directories() {
@@ -430,21 +710,4 @@ mod tests {
             "bare tilde is not a project root"
         );
     }
-}
-
-fn still_listening(port: u16, pid: u32) -> bool {
-    probe::platform_probe()
-        .and_then(|probe| probe.probe().ok())
-        .is_some_and(|output| {
-            output
-                .sockets
-                .iter()
-                .any(|s| s.port == port && s.pid == Some(pid))
-        })
-}
-
-async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("failed to install ctrl-c handler");
 }

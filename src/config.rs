@@ -14,6 +14,8 @@ pub struct Config {
     pub ignored_services: Vec<String>,
     #[serde(default = "default_editor")]
     pub editor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_port: Option<u16>,
 }
 
 impl Default for Config {
@@ -21,6 +23,7 @@ impl Default for Config {
         Self {
             ignored_services: Vec::new(),
             editor: default_editor(),
+            background_port: None,
         }
     }
 }
@@ -75,14 +78,8 @@ pub fn load(path: &Path) -> Config {
 
 /// Write-then-rename so a crash mid-save never leaves a truncated config.
 pub fn save(path: &Path, config: &Config) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    fs::create_dir_all(dir)?;
     let body = serde_json::to_string_pretty(config).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, body)?;
-    fs::rename(&tmp, path)
+    crate::atomic_file::replace(path, body.as_bytes())
 }
 
 #[cfg(test)]
@@ -120,6 +117,7 @@ mod tests {
             vec!["svc-1"],
             "unknown keys are tolerated"
         );
+        assert_eq!(load(&path).background_port, None);
 
         std::fs::remove_dir_all(&base).expect("cleanup");
     }
@@ -131,7 +129,12 @@ mod tests {
 
         let mut config = Config::default();
         config.set_ignored("svc-3000-node", true);
+        config.background_port = Some(7799);
         save(&path, &config).expect("save");
+        assert_eq!(load(&path), config);
+
+        config.background_port = Some(7800);
+        save(&path, &config).expect("replace");
         assert_eq!(load(&path), config);
 
         std::fs::remove_dir_all(&base).expect("cleanup");
@@ -149,6 +152,7 @@ mod tests {
         let cfg = load(&path);
         assert_eq!(cfg.editor, "code", "missing key gets the default");
         assert_eq!(cfg.ignored_services, vec!["svc-1"]);
+        assert_eq!(cfg.background_port, None);
 
         std::fs::write(&path, r#"{ "editor": "cursor" }"#).expect("write");
         assert_eq!(load(&path).editor, "cursor");

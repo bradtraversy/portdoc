@@ -12,8 +12,8 @@ and what can be stopped safely.
 - **Port lookup** - type a port, see exactly what owns it and act on it
 - **Exposure labels** - know what is local-only, LAN-visible, or Docker-bound
 - **Stale hints** - find the dev server you forgot about last week
-- **Safe stop and restart** - graceful stop, verified relaunch, and force only
-  behind a second explicit yes
+- **Safe stop** - graceful stop first, with force only behind a second explicit
+  yes
 - **Docker and Advanced tabs** - container hints, raw sockets, JSON export
 
 Everything runs locally. No accounts, no telemetry.
@@ -44,20 +44,48 @@ Binaries and checksums for every platform are on the
 ## Use
 
 ```sh
-portdoc              # start the dashboard on 127.0.0.1:7788 and open it
-portdoc --port 7799  # different port
-portdoc --no-open    # don't open the browser
-portdoc --json       # print the snapshot as JSON and exit
+portdoc                    # choose foreground or background in a terminal
+portdoc foreground         # run attached to this terminal
+portdoc ui                 # foreground alias
+portdoc --port 7799        # use a different port
+portdoc --no-open          # don't open the browser
+portdoc --json             # print the snapshot as JSON and exit
 ```
 
 The server binds `127.0.0.1` only; nothing is reachable from the network.
-`Ctrl+C` stops it.
+Plain `portdoc` asks how to run only when launched in an interactive terminal.
+Scripts and other noninteractive launches preserve the foreground behavior
+without prompting. `Ctrl+C` stops a foreground server.
+
+### Background mode
+
+```sh
+portdoc background start             # install or refresh, then start now
+portdoc background status            # show manager and health status
+portdoc background stop              # stop now, keep sign-in startup enabled
+portdoc background disable           # stop and remove sign-in startup
+portdoc background start --port 7799 # manage a different port
+```
+
+Background mode uses the current user's native process manager and does not
+require administrator privileges:
+
+- Linux uses a systemd user service named `portdoc.service`.
+- macOS uses a LaunchAgent named `com.traversymedia.portdoc`.
+- Windows uses a Task Scheduler task named `PortDoc`.
+
+`background start` starts PortDoc immediately and enables it for future user
+sign-ins. It refuses to replace a foreground PortDoc or another application
+already using the requested port. `background stop` leaves sign-in startup
+configured, while `background disable` removes it.
 
 ## Known limitations (v0.1)
 
-- Restart requires an exact PID, executable, argument vector, and working
-  directory. PortDoc itself, Docker-managed services, and unknown owners cannot
-  be restarted.
+- Background mode on Linux requires systemd. It does not enable user lingering,
+  so PortDoc starts after sign-in rather than before it.
+- Installers do not yet coordinate upgrades with an already running background
+  instance. Stop it before upgrading, then run `portdoc background start` after
+  the upgrade.
 - Windows binaries are Authenticode-signed (as "Brad Traversy") since v0.1.1,
   so Smart App Control and SmartScreen accept them.
 - macOS binaries are unsigned; the installer and Homebrew paths avoid
