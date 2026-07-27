@@ -22,8 +22,6 @@ export interface Service {
   url?: string
   started_age?: string
   stale?: StaleHint
-  restartable: boolean
-  restart_blocked_reason?: string
 }
 
 export interface Script {

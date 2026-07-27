@@ -11,7 +11,6 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-use std::ffi::OsString;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -39,36 +38,6 @@ pub struct ListeningSocket {
     pub user: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchInfo {
-    pub executable: PathBuf,
-    pub argv: Vec<OsString>,
-    pub cwd: PathBuf,
-}
-
-impl LaunchInfo {
-    pub fn from_parts(
-        executable: Option<PathBuf>,
-        argv: Vec<OsString>,
-        cwd: Option<PathBuf>,
-    ) -> Option<Self> {
-        let executable = executable.filter(|path| path.is_absolute())?;
-        let cwd = cwd.filter(|path| path.is_absolute())?;
-        if argv.is_empty() {
-            return None;
-        }
-        Some(Self {
-            executable,
-            argv,
-            cwd,
-        })
-    }
-
-    pub fn arguments(&self) -> &[OsString] {
-        &self.argv[1..]
-    }
-}
-
 /// Everything but `pid` is optional: unknown owners are a first-class case.
 #[derive(Debug, Clone)]
 pub struct ProcessInfo {
@@ -80,7 +49,6 @@ pub struct ProcessInfo {
     pub cwd: Option<PathBuf>,
     pub user: Option<String>,
     pub started_secs_ago: Option<u64>,
-    pub launch: Option<LaunchInfo>,
 }
 
 #[derive(Debug, Default)]
@@ -195,36 +163,5 @@ mod tests {
             ProbeError::Unsupported.to_string(),
             "probing is not supported on this platform"
         );
-    }
-
-    #[test]
-    fn launch_info_requires_exact_absolute_parts() {
-        let executable = std::env::current_exe().expect("current executable");
-        let cwd = std::env::current_dir().expect("current directory");
-        let argv = vec![OsString::from("node"), OsString::from("server.js")];
-        assert!(LaunchInfo::from_parts(None, argv.clone(), Some(cwd.clone())).is_none());
-        assert!(
-            LaunchInfo::from_parts(Some("node".into()), argv.clone(), Some(cwd.clone())).is_none()
-        );
-        assert!(LaunchInfo::from_parts(Some(executable.clone()), Vec::new(), Some(cwd)).is_none());
-        assert!(
-            LaunchInfo::from_parts(Some(executable), argv, Some("relative-cwd".into())).is_none()
-        );
-    }
-
-    #[test]
-    fn launch_info_preserves_argument_boundaries() {
-        let executable = std::env::current_exe().expect("current executable");
-        let cwd = std::env::current_dir().expect("current directory");
-        let launch = LaunchInfo::from_parts(
-            Some(executable),
-            ["node", "server with spaces.js", "; touch /tmp/nope"]
-                .map(OsString::from)
-                .to_vec(),
-            Some(cwd),
-        )
-        .expect("complete launch info");
-        assert_eq!(launch.arguments(), &launch.argv[1..]);
-        assert_eq!(launch.arguments().len(), 2);
     }
 }
