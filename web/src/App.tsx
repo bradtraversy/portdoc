@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { useSnapshot } from './lib/useSnapshot'
 import { StopAllContext, StopContext, type StopAllRequest } from './lib/stop'
-import { RestartContext } from './lib/restart'
 import { ConfigContext, useConfigState } from './lib/config'
 import { InspectContext, type InspectTarget } from './lib/inspect'
 import type { ProjectGroup, Service } from './lib/types'
@@ -15,7 +14,6 @@ import { ProjectGroups } from './components/ProjectGroups'
 import { ServicesTable } from './components/ServicesTable'
 import { StopDialog } from './components/StopDialog'
 import { StopAllDialog } from './components/StopAllDialog'
-import { RestartDialog } from './components/RestartDialog'
 import { InspectDrawer } from './components/InspectDrawer'
 import { ProjectDrawer } from './components/ProjectDrawer'
 import { Button } from './components/ui/button'
@@ -25,7 +23,6 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [stopTarget, setStopTarget] = useState<Service | null>(null)
   const [stopAllTarget, setStopAllTarget] = useState<StopAllRequest | null>(null)
-  const [restartTarget, setRestartTarget] = useState<Service | null>(null)
   const [inspect, setInspect] = useState<InspectTarget | null>(null)
   const [projectTarget, setProjectTarget] = useState<ProjectGroup | null>(null)
   const { snapshot, error, loading, fetchedAt, refresh } = useSnapshot()
@@ -49,7 +46,6 @@ export default function App() {
 
   return (
     <StopContext.Provider value={setStopTarget}>
-    <RestartContext.Provider value={setRestartTarget}>
     <StopAllContext.Provider value={setStopAllTarget}>
     <InspectContext.Provider value={openInspect}>
     <ConfigContext.Provider value={configState}>
@@ -112,18 +108,10 @@ export default function App() {
           }}
         />
       )}
-      {restartTarget && (
-        <RestartDialog
-          service={restartTarget}
-          onClose={() => setRestartTarget(null)}
-          onChanged={() => void refresh()}
-        />
-      )}
     </div>
     </ConfigContext.Provider>
     </InspectContext.Provider>
     </StopAllContext.Provider>
-    </RestartContext.Provider>
     </StopContext.Provider>
   )
 }

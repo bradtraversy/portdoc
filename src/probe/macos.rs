@@ -1,11 +1,10 @@
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
 
-use super::{LaunchInfo, ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
+use super::{ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
 
 /// macOS probe backed by netstat2 for the socket table (kernel pcb list via
 /// sysctl, visible for all users without root) and sysinfo for process
@@ -44,7 +43,6 @@ fn listening_sockets() -> Result<Vec<ListeningSocket>, ProbeError> {
         false,
         ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always)
             .with_cwd(UpdateKind::Always)
             .with_user(UpdateKind::Always),
     );
@@ -106,30 +104,23 @@ fn raw_listeners() -> Result<Vec<RawListener>, ProbeError> {
 /// Best-effort process metadata; any unreadable piece degrades to None.
 fn process_info(pid: u32, system: &System, users: &Users, now: u64) -> Option<ProcessInfo> {
     let process = system.process(Pid::from_u32(pid))?;
-    let mut argv = process.cmd().to_vec();
-    trim_env_tail(&mut argv);
-    let cmd: Vec<String> = argv
+    let mut cmd: Vec<String> = process
+        .cmd()
         .iter()
         .map(|part| part.to_string_lossy().into_owned())
         .collect();
-    let cwd = process.cwd().map(std::path::Path::to_path_buf);
-    let launch = LaunchInfo::from_parts(
-        process.exe().map(std::path::Path::to_path_buf),
-        argv,
-        cwd.clone(),
-    );
+    trim_env_tail(&mut cmd);
 
     Some(ProcessInfo {
         pid,
         name: expand_name(process.name().to_str(), cmd.first().map(String::as_str)),
         command: (!cmd.is_empty()).then(|| cmd.join(" ")),
-        cwd,
+        cwd: process.cwd().map(std::path::Path::to_path_buf),
         user: process
             .user_id()
             .and_then(|uid| users.get_user_by_id(uid))
             .map(|user| user.name().to_string()),
         started_secs_ago: secs_ago(now, process.start_time()),
-        launch,
     })
 }
 
@@ -159,10 +150,8 @@ fn name_token(first_arg: &str) -> &str {
 /// KERN_PROCARGS2 argv sysinfo reads spill trailing environment entries
 /// ("redis-server 127.0.0.1:6379 XPC_FLAGS=1"); drop them from the tail.
 /// argv[0] always survives.
-fn trim_env_tail(cmd: &mut Vec<OsString>) {
-    while cmd.len() > 1
-        && is_env_assignment(cmd.last().expect("len checked").to_string_lossy().as_ref())
-    {
+fn trim_env_tail(cmd: &mut Vec<String>) {
+    while cmd.len() > 1 && is_env_assignment(cmd.last().expect("len checked")) {
         cmd.pop();
     }
 }
@@ -282,18 +271,18 @@ mod tests {
 
     #[test]
     fn trim_env_tail_drops_leaked_environment_entries_only() {
-        let mut cmd: Vec<OsString> = [
+        let mut cmd: Vec<String> = [
             "redis-server 127.0.0.1:6379",
             "XPC_FLAGS=1",
             "PATH=/usr/bin",
         ]
-        .map(OsString::from)
+        .map(String::from)
         .to_vec();
         trim_env_tail(&mut cmd);
-        assert_eq!(cmd, vec![OsString::from("redis-server 127.0.0.1:6379")]);
+        assert_eq!(cmd, vec!["redis-server 127.0.0.1:6379"]);
 
-        let mut cmd: Vec<OsString> = ["node", "server.js", "--port=3000"]
-            .map(OsString::from)
+        let mut cmd: Vec<String> = ["node", "server.js", "--port=3000"]
+            .map(String::from)
             .to_vec();
         trim_env_tail(&mut cmd);
         assert_eq!(
@@ -302,13 +291,9 @@ mod tests {
             "lowercase --port=3000 is an argument, not env"
         );
 
-        let mut cmd: Vec<OsString> = ["FOO=1"].map(OsString::from).to_vec();
+        let mut cmd: Vec<String> = ["FOO=1"].map(String::from).to_vec();
         trim_env_tail(&mut cmd);
-        assert_eq!(
-            cmd,
-            vec![OsString::from("FOO=1")],
-            "argv[0] always survives"
-        );
+        assert_eq!(cmd, vec!["FOO=1"], "argv[0] always survives");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
 
-use super::{LaunchInfo, ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
+use super::{ListeningSocket, Probe, ProbeError, ProbeOutput, ProcessInfo, Protocol};
 
 /// Windows probe backed by netstat2 for the socket table
 /// (GetExtendedTcpTable under the hood, which carries the owning pid for
@@ -43,7 +43,6 @@ fn listening_sockets() -> Result<Vec<ListeningSocket>, ProbeError> {
         false,
         ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always)
             .with_cwd(UpdateKind::Always)
             .with_user(UpdateKind::Always),
     );
@@ -108,17 +107,11 @@ fn raw_listeners() -> Result<Vec<RawListener>, ProbeError> {
 /// labeling strips that downstream).
 fn process_info(pid: u32, system: &System, users: &Users, now: u64) -> Option<ProcessInfo> {
     let process = system.process(Pid::from_u32(pid))?;
-    let argv = process.cmd().to_vec();
-    let cmd: Vec<String> = argv
+    let cmd: Vec<String> = process
+        .cmd()
         .iter()
         .map(|part| part.to_string_lossy().into_owned())
         .collect();
-    let cwd = process.cwd().map(std::path::Path::to_path_buf);
-    let launch = LaunchInfo::from_parts(
-        process.exe().map(std::path::Path::to_path_buf),
-        argv,
-        cwd.clone(),
-    );
 
     Some(ProcessInfo {
         pid,
@@ -128,13 +121,12 @@ fn process_info(pid: u32, system: &System, users: &Users, now: u64) -> Option<Pr
             .filter(|n| !n.trim().is_empty())
             .map(str::to_string),
         command: (!cmd.is_empty()).then(|| cmd.join(" ")),
-        cwd,
+        cwd: process.cwd().map(std::path::Path::to_path_buf),
         user: process
             .user_id()
             .and_then(|uid| users.get_user_by_id(uid))
             .map(|user| user.name().to_string()),
         started_secs_ago: secs_ago(now, process.start_time()),
-        launch,
     })
 }
 

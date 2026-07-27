@@ -1,13 +1,10 @@
-//! Process actions: signal delivery, release polling, and safe relaunch.
+//! Stopping services (feature 12): signal delivery and release polling.
 //! The safety guards (self-refusal, verify handshake) live in the stop
 //! endpoint; this module only knows pids and signals.
 
+#[cfg(windows)]
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
-
-use crate::probe::LaunchInfo;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StopError {
@@ -26,84 +23,6 @@ pub enum StopError {
     #[cfg(not(any(unix, windows)))]
     #[error("stopping processes is not supported on this platform")]
     Unsupported,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RestartError {
-    #[error("failed to create child reaper: {0}")]
-    Reaper(#[source] std::io::Error),
-    #[error("failed to launch replacement: {0}")]
-    Spawn(#[source] std::io::Error),
-    #[error("child reaper stopped before receiving replacement")]
-    ReaperUnavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplacementState {
-    Matching(u32),
-    Unrelated(Option<u32>),
-    Absent,
-}
-
-fn replacement_command(launch: &LaunchInfo) -> Command {
-    let mut command = Command::new(&launch.executable);
-    command
-        .args(launch.arguments())
-        .current_dir(&launch.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    command
-}
-
-pub fn spawn_replacement(launch: &LaunchInfo) -> Result<u32, RestartError> {
-    let (sender, receiver) = mpsc::sync_channel::<std::process::Child>(1);
-    thread::Builder::new()
-        .name("portdoc-child-reaper".into())
-        .spawn(move || {
-            if let Ok(mut child) = receiver.recv() {
-                let _ = child.wait();
-            }
-        })
-        .map_err(RestartError::Reaper)?;
-
-    let child = replacement_command(launch)
-        .spawn()
-        .map_err(RestartError::Spawn)?;
-    let pid = child.id();
-    if let Err(error) = sender.send(child) {
-        let mut child = error.0;
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(RestartError::ReaperUnavailable);
-    }
-    Ok(pid)
-}
-
-pub fn classify_replacement<'a>(
-    expected: &LaunchInfo,
-    candidates: impl IntoIterator<Item = (Option<u32>, Option<&'a LaunchInfo>)>,
-) -> ReplacementState {
-    let mut unrelated: Option<Option<u32>> = None;
-    for (pid, launch) in candidates {
-        if let Some(pid) = pid
-            && launch.is_some_and(|candidate| same_launch_identity(expected, candidate))
-        {
-            return ReplacementState::Matching(pid);
-        }
-        if unrelated.is_none() {
-            unrelated = Some(pid);
-        }
-    }
-    unrelated
-        .map(ReplacementState::Unrelated)
-        .unwrap_or(ReplacementState::Absent)
-}
-
-fn same_launch_identity(expected: &LaunchInfo, candidate: &LaunchInfo) -> bool {
-    expected.executable == candidate.executable
-        && expected.arguments() == candidate.arguments()
-        && expected.cwd == candidate.cwd
 }
 
 #[cfg(unix)]
@@ -228,90 +147,6 @@ mod tests {
     use std::ffi::OsString;
     #[cfg(any(unix, windows))]
     use std::process::{Child, Command};
-
-    fn test_launch(argv: &[&str]) -> LaunchInfo {
-        LaunchInfo::from_parts(
-            Some(std::env::current_exe().expect("current executable")),
-            argv.iter().map(OsString::from).collect(),
-            Some(std::env::current_dir().expect("current directory")),
-        )
-        .expect("complete launch info")
-    }
-
-    #[cfg(unix)]
-    fn short_launch() -> LaunchInfo {
-        LaunchInfo::from_parts(
-            Some("/bin/sh".into()),
-            ["sh", "-c", "exit 0"].map(OsString::from).to_vec(),
-            Some(std::env::current_dir().expect("current directory")),
-        )
-        .expect("complete shell launch")
-    }
-
-    #[cfg(windows)]
-    fn short_launch() -> LaunchInfo {
-        let executable = std::env::var_os("COMSPEC")
-            .map(Into::into)
-            .expect("COMSPEC should point to cmd.exe");
-        LaunchInfo::from_parts(
-            Some(executable),
-            ["cmd.exe", "/C", "exit 0"].map(OsString::from).to_vec(),
-            Some(std::env::current_dir().expect("current directory")),
-        )
-        .expect("complete cmd launch")
-    }
-
-    #[test]
-    fn replacement_command_preserves_argument_boundaries() {
-        let launch = test_launch(&["portdoc-test", "value with spaces", "; touch nope"]);
-        let command = replacement_command(&launch);
-        assert_eq!(command.get_program(), launch.executable.as_os_str());
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            launch
-                .arguments()
-                .iter()
-                .map(OsString::as_os_str)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(command.get_current_dir(), Some(launch.cwd.as_path()));
-    }
-
-    #[test]
-    #[cfg(any(unix, windows))]
-    fn replacement_is_spawned_and_handed_to_reaper() {
-        let pid = spawn_replacement(&short_launch()).expect("replacement should spawn");
-        assert!(pid > 0);
-    }
-
-    #[test]
-    fn replacement_classification_distinguishes_matching_unrelated_and_absent() {
-        let expected = test_launch(&["server", "--port", "3000"]);
-        let normalized_argv0 = test_launch(&["/canonical/server", "--port", "3000"]);
-        let unrelated = test_launch(&["other", "--port", "4000"]);
-        assert_eq!(
-            classify_replacement(
-                &expected,
-                [
-                    (Some(10), Some(&unrelated)),
-                    (Some(11), Some(&normalized_argv0))
-                ]
-            ),
-            ReplacementState::Matching(11)
-        );
-        assert_eq!(
-            classify_replacement(&expected, [(Some(12), Some(&unrelated))]),
-            ReplacementState::Unrelated(Some(12))
-        );
-        assert_eq!(
-            classify_replacement(&expected, std::iter::empty()),
-            ReplacementState::Absent
-        );
-        assert_eq!(
-            classify_replacement(&expected, [(None, None)]),
-            ReplacementState::Unrelated(None)
-        );
-    }
 
     /// Bounded reap so a failed signal cannot hang the suite.
     #[cfg(any(unix, windows))]
