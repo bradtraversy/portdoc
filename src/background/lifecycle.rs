@@ -782,8 +782,10 @@ mod tests {
     fn failed_start_preserves_the_previous_config() {
         let base = temp_base("failed-start");
         let config_path = base.join("config.json");
-        let mut saved = config::Config::default();
-        saved.background_port = Some(7788);
+        let saved = config::Config {
+            background_port: Some(7788),
+            ..config::Config::default()
+        };
         config::save(&config_path, &saved).expect("save prior config");
         let spec = spec(&base);
         let manager = FakeManager::new([ManagerState::NotConfigured]);
@@ -804,8 +806,10 @@ mod tests {
     fn changing_ports_waits_for_the_previous_managed_endpoint_to_stop() {
         let base = temp_base("changed-port");
         let config_path = base.join("config.json");
-        let mut saved = config::Config::default();
-        saved.background_port = Some(7788);
+        let saved = config::Config {
+            background_port: Some(7788),
+            ..config::Config::default()
+        };
         config::save(&config_path, &saved).expect("save prior config");
         let spec = spec(&base);
         let manager = FakeManager::new([
@@ -860,8 +864,10 @@ mod tests {
     fn stop_addresses_only_a_registered_manager_entry() {
         let base = temp_base("safe-stop");
         let config_path = base.join("config.json");
-        let mut saved = config::Config::default();
-        saved.background_port = Some(7799);
+        let saved = config::Config {
+            background_port: Some(7799),
+            ..config::Config::default()
+        };
         config::save(&config_path, &saved).expect("save config");
         let spec = spec(&base);
         let manager = FakeManager::new([ManagerState::NotConfigured]);
@@ -878,10 +884,11 @@ mod tests {
     fn disable_unregisters_the_manager_and_clears_only_the_saved_port() {
         let base = temp_base("disable");
         let config_path = base.join("config.json");
-        let mut saved = config::Config::default();
-        saved.background_port = Some(7799);
-        saved.editor = "cursor".into();
-        saved.ignored_services.push("svc-3000-node".into());
+        let saved = config::Config {
+            ignored_services: vec!["svc-3000-node".into()],
+            editor: "cursor".into(),
+            background_port: Some(7799),
+        };
         config::save(&config_path, &saved).expect("save config");
         let spec = spec(&base);
         let manager = FakeManager::new([

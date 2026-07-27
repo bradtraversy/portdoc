@@ -1,5 +1,7 @@
+#[cfg(any(test, target_os = "linux"))]
 use super::{BackgroundSpec, DefinitionError, definition_text, required_path};
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn render(spec: &BackgroundSpec) -> Result<String, DefinitionError> {
     let executable = definition_text(spec.executable.as_os_str(), "executable")?;
     let path = required_path(spec)?;
@@ -24,6 +26,7 @@ WantedBy=default.target
     ))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn quote(value: &str, escape_dollars: bool) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');

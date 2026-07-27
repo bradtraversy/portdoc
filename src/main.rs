@@ -535,6 +535,17 @@ fn validate_reveal_path(path: &std::path::Path, is_dir: Option<bool>) -> Result<
     }
 }
 
+fn still_listening(port: u16, pid: u32) -> bool {
+    probe::platform_probe()
+        .and_then(|probe| probe.probe().ok())
+        .is_some_and(|output| {
+            output
+                .sockets
+                .iter()
+                .any(|s| s.port == port && s.pid == Some(pid))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -699,15 +710,4 @@ mod tests {
             "bare tilde is not a project root"
         );
     }
-}
-
-fn still_listening(port: u16, pid: u32) -> bool {
-    probe::platform_probe()
-        .and_then(|probe| probe.probe().ok())
-        .is_some_and(|output| {
-            output
-                .sockets
-                .iter()
-                .any(|s| s.port == port && s.pid == Some(pid))
-        })
 }
